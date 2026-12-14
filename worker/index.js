@@ -142,13 +142,19 @@ async function ingest(_request, db, sourceId, env) {
   }
   const items = parseSourcePayload(payload, source.access_method, response.url || source.feed_url, response.headers.get('content-type') || '');
   const itemLimit = ['geojson', 'toyota_vics'].includes(source.access_method) ? 500 : 50;
-  const { results: existingRawItems } = await db.prepare('SELECT source_id, external_id, item_url FROM raw_items').all();
-  const existingUrls = new Set(existingRawItems.map((item) => item.item_url));
-  const existingSourceItems = new Set(existingRawItems.filter((item) => item.source_id === sourceId).map((item) => item.external_id));
+  const candidates = items.slice(0, itemLimit);
+  // raw_items を全件読むと、cron のたびに 情報源数 × 全行 を読み、D1 無料枠（1日500万行）を超える。
+  // 今回の候補に関係する行だけを、ユニーク制約とインデックスで引く。
+  const existingSourceItems = new Set(await selectExistingRawValues(db,
+    'SELECT external_id AS value FROM raw_items WHERE source_id = ? AND external_id IN',
+    [sourceId], candidates.map(rawExternalId)));
+  const existingUrls = new Set(await selectExistingRawValues(db,
+    'SELECT item_url AS value FROM raw_items WHERE item_url IN',
+    [], candidates.map((item) => item.link)));
   let created = 0;
   let autoPublished = 0;
-  for (const item of items.slice(0, itemLimit)) {
-    const externalId = item.guid || item.link || `${item.title}:${item.publishedAt || ''}`;
+  for (const item of candidates) {
+    const externalId = rawExternalId(item);
     if (existingSourceItems.has(externalId)) {
       if (source.access_method === 'toyota_vics') {
         await db.prepare('UPDATE raw_items SET retrieved_at = ? WHERE source_id = ? AND external_id = ?')
@@ -208,6 +214,25 @@ async function ingest(_request, db, sourceId, env) {
   await db.prepare('UPDATE sources SET last_success_at = ?, last_failure_at = NULL WHERE id = ?').bind(retrievedAt, sourceId).run();
   return json({ source_id: sourceId, access_method: source.access_method, payload_bytes: payload.length, fetched: items.length, created, auto_published: autoPublished, status: 'review_required' });
 }
+
+function rawExternalId(item) {
+  return item.guid || item.link || `${item.title}:${item.publishedAt || ''}`;
+}
+
+// D1 は1クエリのバインド変数が100個までなので、IN 句を分割して問い合わせる。
+async function selectExistingRawValues(db, sqlPrefix, fixedParams, values) {
+  const unique = [...new Set(values.filter((value) => typeof value === 'string' && value))];
+  const found = [];
+  for (let i = 0; i < unique.length; i += RAW_LOOKUP_CHUNK) {
+    const chunk = unique.slice(i, i + RAW_LOOKUP_CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const { results } = await db.prepare(`${sqlPrefix} (${placeholders})`).bind(...fixedParams, ...chunk).all();
+    for (const row of results || []) found.push(row.value);
+  }
+  return found;
+}
+
+const RAW_LOOKUP_CHUNK = 90;
 
 async function runIngestionLoop(db, env) {
   const { results: sources } = await db.prepare('SELECT id, name FROM sources WHERE enabled = 1 ORDER BY id').all();
