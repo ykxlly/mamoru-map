@@ -102,5 +102,6 @@ CREATE INDEX IF NOT EXISTS idx_extracted_information_class ON extracted_items(in
 CREATE INDEX IF NOT EXISTS idx_extracted_road_status ON extracted_items(road_status, road_observed_at);
 CREATE INDEX IF NOT EXISTS idx_report_revisions_item_time ON report_revisions(extracted_item_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_raw_source ON raw_items(source_id);
+CREATE INDEX IF NOT EXISTS idx_raw_item_url ON raw_items(item_url);
 CREATE INDEX IF NOT EXISTS idx_raw_article_fetch_status ON raw_items(article_fetch_status, article_fetch_attempts);
 CREATE INDEX IF NOT EXISTS idx_request_events_client_time ON request_events(client_key, created_at);
